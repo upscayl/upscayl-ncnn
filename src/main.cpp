@@ -2,6 +2,7 @@
 #include <iostream>
 #include <stdio.h>
 #include <algorithm>
+#include <atomic>
 #include <queue>
 #include <vector>
 #include <clocale>
@@ -240,6 +241,7 @@ public:
     int id;
     int webp;
     bool outimage_malloced; // Flag to track if outimage.data was allocated with malloc
+    bool failed = false;    // Set when the GPU could not process the image
 
     path_t inpath;
     path_t outpath;
@@ -296,6 +298,9 @@ private:
 
 TaskQueue toproc;
 TaskQueue tosave;
+
+// Set when any image fails on the GPU, so that main() can return an error
+std::atomic<bool> gpu_failed(false);
 
 class LoadThreadParams
 {
@@ -486,7 +491,11 @@ void *proc(void *args)
         if (v.id == -233)
             break;
 
-        realesrgan->process(v.inimage, v.outimage);
+        if (realesrgan->process(v.inimage, v.outimage) != 0)
+        {
+            v.failed = true;
+            gpu_failed = true;
+        }
 
         tosave.put(v);
     }
@@ -642,6 +651,17 @@ void *save(void *args)
                 stbi_image_free(pixeldata);
 #endif
             }
+        }
+
+        // don't save an incomplete image
+        if (v.failed)
+        {
+#if _WIN32
+            fwprintf(stderr, L"🚨 Error: The GPU failed to process '%ls'!\n", v.inpath.c_str());
+#else
+            fprintf(stderr, "🚨 Error: The GPU failed to process '%s'!\n", v.inpath.c_str());
+#endif
+            continue;
         }
 
         if (stp->hasOutputScale)
@@ -1328,5 +1348,5 @@ int main(int argc, char **argv)
 
     ncnn::destroy_gpu_instance();
 
-    return 0;
+    return gpu_failed ? -1 : 0;
 }
