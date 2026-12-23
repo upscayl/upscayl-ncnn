@@ -228,6 +228,9 @@ int RealESRGAN::process(const ncnn::Mat &inimage, ncnn::Mat &outimage) const
 
     const size_t in_out_tile_elemsize = opt.use_fp16_storage ? 2u : 4u;
 
+    // becomes non-zero when the GPU fails, for example with VK_ERROR_DEVICE_LOST
+    int ret = 0;
+
     // #pragma omp parallel for num_threads(2)
     for (int yi = 0; yi < ytiles; yi++)
     {
@@ -270,7 +273,7 @@ int RealESRGAN::process(const ncnn::Mat &inimage, ncnn::Mat &outimage) const
 
             if (xtiles > 1)
             {
-                cmd.submit_and_wait();
+                ret |= cmd.submit_and_wait();
                 cmd.reset();
             }
         }
@@ -368,7 +371,7 @@ int RealESRGAN::process(const ncnn::Mat &inimage, ncnn::Mat &outimage) const
                     ex.extract("output", out_tile_gpu[ti], cmd);
 
                     {
-                        cmd.submit_and_wait();
+                        ret |= cmd.submit_and_wait();
                         cmd.reset();
                     }
                 }
@@ -546,7 +549,7 @@ int RealESRGAN::process(const ncnn::Mat &inimage, ncnn::Mat &outimage) const
 
             if (xtiles > 1)
             {
-                cmd.submit_and_wait();
+                ret |= cmd.submit_and_wait();
                 cmd.reset();
             }
 
@@ -564,7 +567,11 @@ int RealESRGAN::process(const ncnn::Mat &inimage, ncnn::Mat &outimage) const
 
             cmd.record_clone(out_gpu, out, opt);
 
-            cmd.submit_and_wait();
+            ret |= cmd.submit_and_wait();
+
+            // the image is already incomplete, so skip the remaining rows
+            if (ret != 0)
+                break;
 
             if (!(opt.use_fp16_storage && opt.use_int8_storage))
             {
@@ -591,5 +598,5 @@ int RealESRGAN::process(const ncnn::Mat &inimage, ncnn::Mat &outimage) const
     net.vulkan_device()->reclaim_blob_allocator(blob_vkallocator);
     net.vulkan_device()->reclaim_staging_allocator(staging_vkallocator);
 
-    return 0;
+    return ret;
 }
