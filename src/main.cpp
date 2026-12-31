@@ -1026,29 +1026,26 @@ int main(int argc, char **argv)
             input_files.resize(count);
             output_files.resize(count);
 
-            path_t last_filename;
-            path_t last_filename_noext;
+            // Every output name assigned in this batch, so two inputs can
+            // never be written to the same file (see assign_batch_output_filename).
+#if _WIN32 || __APPLE__
+            const bool case_insensitive_output_names = true;
+#else
+            const bool case_insensitive_output_names = false;
+#endif
+            std::unordered_set<path_t> assigned_output_keys;
             for (int i = 0; i < count; i++)
             {
                 path_t filename = filenames[i];
-                path_t filename_noext = get_file_name_without_extension(filename);
-                path_t output_filename = filename_noext + PATHSTR('.') + format;
-
-                // filename list is sorted, check if output image path conflicts
-                if (filename_noext == last_filename_noext)
+                path_t output_filename = assign_batch_output_filename(filename, format, case_insensitive_output_names, assigned_output_keys);
+                path_t default_output_filename = get_file_name_without_extension(filename) + PATHSTR('.') + format;
+                if (output_filename != default_output_filename)
                 {
-                    path_t output_filename2 = filename + PATHSTR('.') + format;
 #if _WIN32
-                    fwprintf(stderr, L"⚠️ Warning: both %s and %s output %s! %s will output %s\n", filename.c_str(), last_filename.c_str(), output_filename.c_str(), filename.c_str(), output_filename2.c_str());
+                    fwprintf(stderr, L"⚠️ Warning: %s would overwrite another output %s! %s will output %s\n", filename.c_str(), default_output_filename.c_str(), filename.c_str(), output_filename.c_str());
 #else
-                    fprintf(stderr, "⚠️ Warning: both %s and %s output %s! %s will output %s\n", filename.c_str(), last_filename.c_str(), output_filename.c_str(), filename.c_str(), output_filename2.c_str());
+                    fprintf(stderr, "⚠️ Warning: %s would overwrite another output %s! %s will output %s\n", filename.c_str(), default_output_filename.c_str(), filename.c_str(), output_filename.c_str());
 #endif
-                    output_filename = output_filename2;
-                }
-                else
-                {
-                    last_filename = filename;
-                    last_filename_noext = filename_noext;
                 }
 
                 input_files[i] = inputpath + PATHSTR('/') + filename;

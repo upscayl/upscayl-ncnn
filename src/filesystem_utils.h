@@ -5,6 +5,9 @@
 #include <vector>
 #include <string>
 #include <algorithm>
+#include <cstring>
+#include <cwctype>
+#include <unordered_set>
 
 #if _WIN32
 #include <windows.h>
@@ -147,6 +150,114 @@ static path_t get_file_extension(const path_t &path)
         return path_t();
 
     return path.substr(dot + 1);
+}
+
+// Key used to tell whether two batch output names would be the same file.
+// On case-insensitive filesystems (Windows, macOS) names that differ only
+// in case collide, so the key is case-folded there.
+static path_t batch_output_name_key(const path_t &name, bool case_insensitive)
+{
+    if (!case_insensitive)
+        return name;
+
+#if _WIN32
+    path_t key = name;
+    for (size_t i = 0; i < key.size(); i++)
+        key[i] = (wchar_t)std::towlower(key[i]);
+    return key;
+#else
+    // path_t is UTF-8 here: fold code point by code point so non-ASCII
+    // names (e.g. \u00c9 vs \u00e9 on APFS) collide as they would on disk.
+    path_t key;
+    for (size_t i = 0; i < name.size();)
+    {
+        unsigned char lead = (unsigned char)name[i];
+        size_t length = 1;
+        wchar_t codepoint = lead;
+        if ((lead & 0xE0) == 0xC0 && i + 1 < name.size())
+        {
+            length = 2;
+            codepoint = ((lead & 0x1F) << 6) | ((unsigned char)name[i + 1] & 0x3F);
+        }
+        else if ((lead & 0xF0) == 0xE0 && i + 2 < name.size())
+        {
+            length = 3;
+            codepoint = ((lead & 0x0F) << 12) | (((unsigned char)name[i + 1] & 0x3F) << 6) | ((unsigned char)name[i + 2] & 0x3F);
+        }
+        else if ((lead & 0xF8) == 0xF0 && i + 3 < name.size())
+        {
+            length = 4;
+            codepoint = ((lead & 0x07) << 18) | (((unsigned char)name[i + 1] & 0x3F) << 12) | (((unsigned char)name[i + 2] & 0x3F) << 6) | ((unsigned char)name[i + 3] & 0x3F);
+        }
+
+        if (length == 1)
+        {
+            key.push_back((char)std::towlower(codepoint));
+            i += 1;
+            continue;
+        }
+
+        wchar_t folded = (wchar_t)std::towlower(codepoint);
+        if (folded < 0x80)
+        {
+            key.push_back((char)folded);
+        }
+        else if (folded < 0x800)
+        {
+            key.push_back((char)(0xC0 | (folded >> 6)));
+            key.push_back((char)(0x80 | (folded & 0x3F)));
+        }
+        else if (folded < 0x10000)
+        {
+            key.push_back((char)(0xE0 | (folded >> 12)));
+            key.push_back((char)(0x80 | ((folded >> 6) & 0x3F)));
+            key.push_back((char)(0x80 | (folded & 0x3F)));
+        }
+        else
+        {
+            key.push_back((char)(0xF0 | (folded >> 18)));
+            key.push_back((char)(0x80 | ((folded >> 12) & 0x3F)));
+            key.push_back((char)(0x80 | ((folded >> 6) & 0x3F)));
+            key.push_back((char)(0x80 | (folded & 0x3F)));
+        }
+        i += length;
+    }
+    return key;
+#endif
+}
+
+// Pick the output filename for one input in a batch, and record it in
+// assigned_keys so no later input in the same batch reuses it. The usual
+// name is "<name without extension>.<format>"; if that is taken, fall back
+// to "<full name>.<format>", then to "<full name>-2.<format>", "-3", ...
+// Checking every candidate (not just the previous file in sorted order)
+// is what stops e.g. photo.jpg / photo.mask.png / photo.png from writing
+// two results to photo.png and silently losing one of them.
+static path_t assign_batch_output_filename(const path_t &filename, const path_t &format, bool case_insensitive, std::unordered_set<path_t> &assigned_keys)
+{
+    path_t candidates[2] = {
+        get_file_name_without_extension(filename) + PATHSTR('.') + format,
+        filename + PATHSTR('.') + format,
+    };
+
+    for (int i = 0; i < 2; i++)
+    {
+        path_t key = batch_output_name_key(candidates[i], case_insensitive);
+        if (assigned_keys.insert(key).second)
+            return candidates[i];
+    }
+
+    for (int suffix = 2;; suffix++)
+    {
+#if _WIN32
+        path_t candidate = filename + PATHSTR('-') + std::to_wstring(suffix) + PATHSTR('.') + format;
+#else
+        path_t candidate = filename + PATHSTR('-') + std::to_string(suffix) + PATHSTR('.') + format;
+#endif
+        path_t key = batch_output_name_key(candidate, case_insensitive);
+        if (assigned_keys.insert(key).second)
+            return candidate;
+    }
 }
 
 #if _WIN32
